@@ -2,14 +2,17 @@
 //! directory. Proposing never mutates disk; `/apply` verifies byte-for-byte
 //! freshness against the snapshot before writing.
 use anyhow::{Context, Result, bail, ensure};
-use rustix::fs::{Mode, OFlags, openat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
-    io::{Read, Write},
-    path::{Component, Path, PathBuf},
+    fs::{self, File},
+    io::Write,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
 };
+
+mod target;
+use target::{FileIdentity, Target, no_extended_attributes, read_snapshot, validate_target};
 
 const MAX_PATCH_FILE: usize = 128 * 1024;
 
@@ -25,70 +28,10 @@ pub struct PendingPatch {
     /// `None` means creating a brand-new file (must still not exist on `/apply`).
     expected: Option<Vec<u8>>,
     updated: Vec<u8>,
+    target: Box<Target>,
+    identity: Option<Box<FileIdentity>>,
     removed_lines: Vec<String>,
     added_lines: Vec<String>,
-}
-
-fn validate_target(cwd: &Path, raw: &str) -> Result<(PathBuf, String)> {
-    let trimmed = raw.trim();
-    ensure!(!trimmed.is_empty(), "path is required");
-    ensure!(
-        !trimmed.chars().any(char::is_control),
-        "invalid characters in path"
-    );
-    let rel = Path::new(trimmed);
-    ensure!(!rel.is_absolute(), "path must be relative to cwd");
-    for comp in rel.components() {
-        ensure!(
-            !matches!(
-                comp,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            ),
-            "path escapes working directory"
-        );
-    }
-    let root = cwd
-        .canonicalize()
-        .context("working directory unavailable")?;
-    let candidate = root.join(rel);
-    let parent = candidate
-        .parent()
-        .context("missing parent directory")?
-        .canonicalize()
-        .context("parent directory does not exist")?;
-    ensure!(parent.starts_with(&root), "path escapes working directory");
-    let file_name = candidate.file_name().context("missing file name")?;
-    let resolved = parent.join(file_name);
-    if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
-        ensure!(!meta.file_type().is_symlink(), "symlinks are not allowed");
-        ensure!(meta.file_type().is_file(), "target is not a regular file");
-    }
-    let display = resolved
-        .strip_prefix(&root)
-        .unwrap_or(rel)
-        .to_string_lossy()
-        .into_owned();
-    Ok((resolved, display))
-}
-
-fn read_snapshot(path: &Path) -> Result<Vec<u8>> {
-    let fd = openat(
-        rustix::fs::CWD,
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| anyhow::anyhow!("cannot open target file"))?;
-    let file = File::from(fd);
-    ensure!(file.metadata()?.is_file(), "target is not a regular file");
-    let mut buf = Vec::new();
-    file.take(MAX_PATCH_FILE as u64 + 1).read_to_end(&mut buf)?;
-    ensure!(
-        buf.len() <= MAX_PATCH_FILE,
-        "file exceeds 128 KiB patch cap"
-    );
-    ensure!(!buf.contains(&0), "binary file cannot be patched");
-    Ok(buf)
 }
 
 pub(super) fn prepare(cwd: &Path, raw_args: &str) -> (Value, Option<PendingPatch>) {
@@ -144,16 +87,11 @@ fn build(
         !summary.trim().is_empty() && summary.len() <= 200,
         "summary must be 1..200 non-empty bytes"
     );
-    let (resolved, display) = validate_target(cwd, path)?;
-    let exists = std::fs::symlink_metadata(&resolved).is_ok();
-    let (expected, updated) = if !exists {
-        ensure!(
-            old_text.is_empty(),
-            "file does not exist; use empty old_text to create a new file"
-        );
-        (None, new_text.as_bytes().to_vec())
-    } else {
-        let bytes = read_snapshot(&resolved)?;
+    ensure!(!new_text.contains('\0'), "binary file cannot be patched");
+    let (target, display) = validate_target(cwd, path)?;
+    let dir = target.open_parent()?;
+    let snapshot = read_snapshot(&dir, &target.name)?;
+    let (expected, updated, identity) = if let Some((bytes, identity)) = snapshot {
         let current = String::from_utf8(bytes.clone()).context("target is not valid UTF-8")?;
         ensure!(
             !old_text.is_empty(),
@@ -168,16 +106,24 @@ fn build(
         let next = current.replacen(old_text, new_text, 1);
         ensure!(next.len() <= MAX_PATCH_FILE, "patched file exceeds 128 KiB");
         ensure!(next != current, "patch produces no change");
-        (Some(bytes), next.into_bytes())
+        (Some(bytes), next.into_bytes(), Some(identity))
+    } else {
+        ensure!(
+            old_text.is_empty(),
+            "file does not exist; use empty old_text to create a new file"
+        );
+        (None, new_text.as_bytes().to_vec(), None)
     };
     let removed_lines: Vec<String> = old_text.lines().map(ToOwned::to_owned).collect();
     let added_lines: Vec<String> = new_text.lines().map(ToOwned::to_owned).collect();
     Ok(PendingPatch {
-        path: resolved,
+        path: target.path(),
         display,
         summary: summary.trim().to_owned(),
         expected,
         updated,
+        target: Box::new(target),
+        identity: identity.map(Box::new),
         removed_lines,
         added_lines,
     })
@@ -223,36 +169,45 @@ impl PendingPatch {
 
     /// Re-verify freshness and symlink safety, then write the file atomically.
     pub fn apply(self) -> Result<String> {
-        match &self.expected {
-            None => {
-                let fd = openat(
-                    rustix::fs::CWD,
-                    &self.path,
-                    OFlags::WRONLY
-                        | OFlags::CREATE
-                        | OFlags::EXCL
-                        | OFlags::NOFOLLOW
-                        | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(0o644),
+        ensure!(
+            self.path == self.target.path(),
+            "reviewed target path changed"
+        );
+        let dir = self.target.open_parent()?;
+        self.verify(&dir)?;
+        let anchored_parent = Target::anchored_parent(&dir);
+        let mut builder = tempfile::Builder::new();
+        if self.expected.is_none() {
+            builder.permissions(fs::Permissions::from_mode(0o644));
+        }
+        let mut tmp = builder.tempfile_in(&anchored_parent)?;
+        if let Some(identity) = &self.identity {
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(identity.mode & 0o777))?;
+            let m = tmp.as_file().metadata()?;
+            ensure!(
+                m.uid() == identity.uid && m.gid() == identity.gid,
+                "replacement would change file ownership"
+            );
+            no_extended_attributes(rustix::fs::flistxattr_query(tmp.as_file()))?;
+        }
+        tmp.write_all(&self.updated)?;
+        tmp.as_file().sync_all()?;
+        // Recheck directory pathname and exact bytes after the temporary write.
+        // Holding the descriptor avoids re-resolving a replaced ancestor.
+        let _ = self.target.open_parent()?;
+        self.verify(&dir)?;
+        let anchored_path = anchored_parent.join(&self.target.name);
+        if self.expected.is_none() {
+            tmp.persist_noclobber(anchored_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "file already exists or cannot be created safely: {}",
+                    e.error
                 )
-                .map_err(|_| anyhow::anyhow!("file already exists or cannot be created safely"))?;
-                let mut file = File::from(fd);
-                file.write_all(&self.updated)?;
-                file.sync_all()?;
-            }
-            Some(snapshot) => {
-                let current = read_snapshot(&self.path)
-                    .context("target file changed or disappeared before /apply")?;
-                if &current != snapshot {
-                    bail!("file changed on disk since patch was proposed · regenerate patch");
-                }
-                let parent = self.path.parent().context("missing parent directory")?;
-                let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-                tmp.write_all(&self.updated)?;
-                tmp.as_file().sync_all()?;
-                tmp.persist(&self.path)
-                    .map_err(|e| anyhow::anyhow!("atomic replace failed: {}", e.error))?;
-            }
+            })?;
+        } else {
+            tmp.persist(anchored_path)
+                .map_err(|e| anyhow::anyhow!("atomic replace failed: {}", e.error))?;
         }
         Ok(format!(
             "Applied patch to {} (+{} / -{} lines)",
@@ -260,6 +215,19 @@ impl PendingPatch {
             self.added_lines.len(),
             self.removed_lines.len()
         ))
+    }
+    fn verify(&self, dir: &File) -> Result<()> {
+        let current = read_snapshot(dir, &self.target.name)
+            .context("target file changed or disappeared before /apply")?;
+        match (&self.expected, &self.identity, current) {
+            (None, None, None) => Ok(()),
+            (Some(expected), Some(identity), Some((bytes, actual)))
+                if *expected == bytes && **identity == actual =>
+            {
+                Ok(())
+            }
+            _ => bail!("file changed on disk since patch was proposed · regenerate patch"),
+        }
     }
 }
 
@@ -312,6 +280,64 @@ mod tests {
         assert_eq!(std::fs::read(root.join("demo")).unwrap(), b"one");
         edit.apply_exact(root, "demo", Some("one"), "two").unwrap();
         assert_eq!(std::fs::read(root.join("demo")).unwrap(), b"two");
+    }
+
+    #[test]
+    fn patch_refuses_parent_swaps_and_preserves_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("run"), "one").unwrap();
+        fs::set_permissions(nested.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(other.path().join("run"), "one").unwrap();
+        let (_, edit) = prepare(
+            root,
+            r#"{"path":"nested/run","old_text":"one","new_text":"two","summary":"edit"}"#,
+        );
+        let (_, create) = prepare(
+            root,
+            r#"{"path":"nested/new","old_text":"","new_text":"new","summary":"create"}"#,
+        );
+        fs::rename(&nested, root.join("moved")).unwrap();
+        symlink(other.path(), &nested).unwrap();
+        assert!(edit.unwrap().apply().is_err());
+        assert!(create.unwrap().apply().is_err());
+        assert_eq!(fs::read(other.path().join("run")).unwrap(), b"one");
+        assert!(!other.path().join("new").exists());
+        fs::remove_file(&nested).unwrap();
+        fs::rename(root.join("moved"), &nested).unwrap();
+        let (_, patch) = prepare(
+            root,
+            r#"{"path":"nested/run","old_text":"one","new_text":"two","summary":"edit"}"#,
+        );
+        patch.unwrap().apply().unwrap();
+        assert_eq!(fs::read(nested.join("run")).unwrap(), b"two");
+        assert_eq!(
+            fs::metadata(nested.join("run")).unwrap().mode() & 0o777,
+            0o755
+        );
+
+        let (_, patch) = prepare(
+            root,
+            r#"{"path":"nested/run","old_text":"two","new_text":"three","summary":"edit"}"#,
+        );
+        // Identical bytes in a different inode do not satisfy this review.
+        fs::rename(nested.join("run"), nested.join("saved")).unwrap();
+        fs::write(nested.join("run"), "two").unwrap();
+        assert!(patch.unwrap().apply().is_err());
+        assert_eq!(fs::read(nested.join("run")).unwrap(), b"two");
+        fs::hard_link(nested.join("run"), nested.join("alias")).unwrap();
+        assert!(
+            prepare(
+                root,
+                r#"{"path":"nested/run","old_text":"two","new_text":"three","summary":"edit"}"#
+            )
+            .1
+            .is_none()
+        );
     }
 
     #[test]

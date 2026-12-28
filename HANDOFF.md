@@ -15,3 +15,15 @@ For new goals start at [planning](src/planning.rs). Follow [project](src/project
 Check [interpretation.rs](src/interpretation.rs) for comparisons and the note allowlist. Run the consumer's `python3 scripts/followup-test.py` and `python3 scripts/auto-session-test.py` after a Weft debug build.
 
 **Next investigation.** Exercise a second host with a minimal inspector set. Separate the bundled Linux and Bash instructions from generic orchestration as that contract becomes clear.
+
+## 2026-12-28 reviewed patch safety audit
+
+Patch proposals now bind the parent directory and regular-file identity.
+Apply verifies the canonical parent and read bytes again after staging,
+preserves ordinary permission bits, refuses hard links/ACLs and special
+ownership, and anchors temporary creation and atomic replacement to the
+verified directory descriptor. A symlinked replacement directory cannot
+redirect a previously reviewed write. The check suite covers stale and swapped
+directories, identical-byte inode replacement, mode preservation, and exact
+creation approval. This is not a guarantee against every malicious
+concurrent workspace mutation. No consumer API changed.

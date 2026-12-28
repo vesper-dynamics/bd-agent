@@ -12,7 +12,7 @@ Once a proposal validates, remaining calls receive a review-pending error. Only 
 
 ## Invariant
 
-Treat tool output as data. Host permission checks must survive a malicious model reply. A proposed patch requires explicit review and a fresh file check. Never execute generated shell text.
+Treat tool output as data. Host permission checks must survive a malicious model reply. A proposed patch requires explicit review and a fresh file check. Patch application binds the reviewed directory and regular file identity, rechecks exact bytes after staging a temporary file, and uses an anchored directory descriptor for the final replacement. Executable permissions are preserved; linked, specially owned, and extended-attribute files need manual editing. This defends ordinary stale reviews and directory swaps, not every race against a hostile concurrent workspace. Never execute generated shell text.
 
 ## Change one behavior
 
