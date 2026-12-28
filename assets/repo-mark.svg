@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">Coordinating hub and reviewed worker nodes</title>
+  <rect x="2" y="2" width="92" height="92" rx="19" fill="#171321" stroke="#342942" stroke-width="2"/>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 28v11M31 63l10-9M65 63 55 54" stroke="#bd9bf4"/>
+    <circle cx="48" cy="47" r="10" stroke="#bd9bf4"/>
+    <rect x="39" y="17" width="18" height="13" rx="4" stroke="#f4f0fc"/>
+    <rect x="17" y="62" width="19" height="16" rx="4" stroke="#f4f0fc"/>
+    <rect x="60" y="62" width="19" height="16" rx="4" stroke="#f4f0fc"/>
+    <path d="m64 70 3 3 7-7" stroke="#bd9bf4"/>
+  </g>
+</svg>

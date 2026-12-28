@@ -1,6 +1,10 @@
 # bd-agent
 
+<img align="right" src="assets/repo-mark.svg" alt="Coordinating hub and reviewed worker nodes" width="96" height="96">
+
 Coordinate local tool rounds, worker selection and reviewed proposals.
+
+Part of the [Baby Dragon](https://github.com/vesper-dynamics/baby-dragon) Rust project family.
 
 Implement Host to supply authorized observations, progress and transport. Assistant holds up to eight turns. Local tools run for at most three rounds and twelve calls. Schemas omit unavailable inspectors. Worker selections refer back to original rows. The current prompt and review vocabulary is shell-oriented.
 
@@ -8,7 +12,7 @@ For single-source questions, implement `Host::diagnostic` and register each auth
 
 ## Try it
 
-Use Rust 1.100.1 on Linux. Keep local dependencies in sibling directories. Direct siblings — `bd-context`, `bd-provider`. Each sibling has its own lockfile and lists its dependencies in turn. The [project guide](../baby-dragon/README.md) can print the complete checkout set.
+Use Rust 1.100.1 on Linux. Keep local dependencies in sibling directories. Direct siblings — `bd-context`, `bd-provider`. Each sibling has its own lockfile and lists its dependencies in turn. The [project guide](https://github.com/vesper-dynamics/baby-dragon/blob/main/README.md) can print the complete checkout set.
 
 ```sh
 cargo run --locked --example basic
@@ -39,7 +43,7 @@ selection against the notes offered for that sample.
 Only a local `/plan` that ended during separate reasoning can use an optional
 second attempt. This uses a fresh request and the remaining primary time and
 output allowance. A cut-off answer, malformed JSON or failed validation ends
-the operation. See the [provider contract](../bd-provider/README.md).
+the operation. See the [provider contract](https://github.com/vesper-dynamics/bd-provider/blob/main/README.md).
 
 ## Bounded diagnostic notes
 
