@@ -1,5 +1,9 @@
 # Change history
 
+## 0.7.2 · Unreleased
+
+- The notes on a CPU ranking describe use over about one second, which is what the host now measures.
+
 ## 0.7.1 · Unreleased
 
 Requires bd-git 0.7. Nothing else changes.

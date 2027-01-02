@@ -40,8 +40,8 @@ fn notes(query: Diagnostic, data: &Value) -> Vec<Note> {
         Diagnostic::Processes {
             by: Ranking::Cpu, ..
         } => (
-            "CPU percentages average usage over each process lifetime.",
-            "Measure over a fixed interval to check for a current spike.",
+            "CPU percentages cover about one second.",
+            "Measure again under the same load to check whether it lasts.",
         ),
     };
     let mut options = vec![("scope", scope), ("next", next)];

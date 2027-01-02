@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "bd-agent"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "bd-context",
  "bd-git",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "bd-context"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bd-praxis",
  "bd-search",
@@ -39,7 +39,10 @@ dependencies = [
 
 [[package]]
 name = "bd-git"
-version = "0.7.0"
+version = "0.7.1"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "bd-praxis"
