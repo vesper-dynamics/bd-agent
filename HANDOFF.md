@@ -1,6 +1,6 @@
 # bd-agent · handoff
 
-Updated 2026-12-31.
+Updated 2027-01-02.
 
 ## True now
 

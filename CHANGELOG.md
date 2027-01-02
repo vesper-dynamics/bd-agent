@@ -1,5 +1,9 @@
 # Change history
 
+## 0.6.0 · Unreleased
+
+The public API uses types from bd-context 0.6 and bd-provider 0.6. No name in this package changed, and neither did behavior.
+
 ## 0.5.0 · 2026-12-17 · unreleased
 
 Select from numbered, evidence-supported diagnostic notes. Keep stable semantic event names and a labeled local fallback.
