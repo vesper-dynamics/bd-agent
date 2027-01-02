@@ -4,9 +4,10 @@ use super::{
     Reply, prompt, routing, tools,
 };
 use crate::grounding::Grounding;
-use anyhow::{Result, ensure};
-use bd_context::{context::Turn, praxis::Task};
-use bd_provider::{OutputLimit, trace::Role};
+use crate::{Error, Result, error::require};
+use bd_context::request::{ChatRequest, Turn, TurnRole};
+use bd_praxis::Task;
+use bd_provider::trace::Role;
 use serde_json::{Value, json};
 
 impl Assistant {
@@ -32,11 +33,8 @@ impl Assistant {
                 .await;
         }
         let defs = routing::offered(question, host.inspector_ids(), focused, task.is_some());
-        let mut inspections = tools::Inspections::new(
-            &observations,
-            &mut self.worker,
-            self.profile.worker.as_ref(),
-        );
+        let mut inspections =
+            tools::Inspections::new(&observations, &mut self.worker, self.profile.worker());
         let mut tool_messages: Vec<Value> = Vec::new();
         let mut use_tools = true;
         let mut total_calls = 0usize;
@@ -47,7 +45,7 @@ impl Assistant {
         for round in 0..MAX_TOOL_ROUNDS {
             let allow_this_round =
                 use_tools && round + 1 < MAX_TOOL_ROUNDS && total_calls < MAX_TOTAL_TOOLS;
-            let endpoint = self.profile.primary.clone();
+            let endpoint = self.profile.primary().clone();
             let history = if task.is_none() && !focused {
                 self.turns.as_slice()
             } else {
@@ -67,7 +65,7 @@ impl Assistant {
                     !observations.is_empty() || !tool_messages.is_empty(),
                     task.is_some(),
                 );
-                let req = bd_context::context::ChatRequest {
+                let req = ChatRequest {
                     model: &endpoint.model,
                     system: &system,
                     history,
@@ -75,12 +73,16 @@ impl Assistant {
                     observations: &observations,
                     tool_messages: &tool_messages,
                     tools: (!offered.is_empty()).then_some(offered),
+                    task,
                 };
-                match endpoint.budget.build_chat_for(&req, task) {
+                match endpoint.budget.build_chat(&req) {
                     Ok(packet) => break packet,
-                    Err(_) if offered.len() > compact.len() => offered = &compact,
-                    Err(_) if !offered.is_empty() => offered = &[],
-                    Err(e) => return Err(anyhow::Error::msg(e)),
+                    // Only an oversized request can fit with fewer tools.
+                    Err(bd_context::Error::OverBudget) if offered.len() > compact.len() => {
+                        offered = &compact
+                    }
+                    Err(bd_context::Error::OverBudget) if !offered.is_empty() => offered = &[],
+                    Err(error) => return Err(Error::Context(error)),
                 }
             };
             self.metrics.primary_bytes += packet.body.len();
@@ -137,15 +139,14 @@ impl Assistant {
             {
                 Ok(turn) => turn,
                 Err(error) => {
-                    if error.is::<OutputLimit>() {
+                    if error.output_limit().is_some() {
                         self.metrics.output_limit = true;
                     }
                     // If the local server rejected the `tools` parameter on round 0, retry once cleanly without tools.
                     if !offered.is_empty()
                         && round == 0
                         && tool_messages.is_empty()
-                        && (error.to_string().contains("HTTP status 400")
-                            || error.to_string().contains("HTTP status 422"))
+                        && error.rejects_parameters()
                     {
                         use_tools = false;
                         continue;
@@ -155,7 +156,8 @@ impl Assistant {
             };
             if turn.tool_calls.is_empty() {
                 final_text = Prose::clean(&turn.text);
-                ensure!(
+                require!(
+                    Answer,
                     !bd_context::clean_text(&final_text, None)
                         .0
                         .trim()
@@ -170,7 +172,8 @@ impl Assistant {
                 }
                 break;
             }
-            ensure!(
+            require!(
+                Answer,
                 turn.tool_calls
                     .iter()
                     .all(|c| offered.iter().any(|def| def["function"]["name"] == c.name)),
@@ -236,7 +239,8 @@ impl Assistant {
             use_tools = proposed.is_none() && pending_patch.is_none();
         }
 
-        ensure!(
+        require!(
+            Answer,
             !final_text.trim().is_empty(),
             "tool rounds ended without a final answer"
         );
@@ -256,11 +260,11 @@ impl Assistant {
         ));
         if remember {
             self.turns.push(Turn {
-                role: "user",
+                role: TurnRole::User,
                 content: question.to_owned(),
             });
             self.turns.push(Turn {
-                role: "assistant",
+                role: TurnRole::Assistant,
                 content: final_text,
             });
             if self.turns.len() > MAX_TURNS {

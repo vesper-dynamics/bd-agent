@@ -14,11 +14,13 @@ Once a proposal validates, remaining calls receive a review-pending error. Only 
 
 Treat tool output as data. Host permission checks must survive a malicious model reply. A proposed patch requires explicit review and a fresh file check. Patch application binds the reviewed directory and regular file identity, rechecks exact bytes after staging a temporary file, and uses an anchored directory descriptor for the final replacement. Executable permissions are preserved; linked, specially owned, and extended-attribute files need manual editing. This defends ordinary stale reviews and directory swaps, not every race against a hostile concurrent workspace. Never execute generated shell text.
 
+The `git_status` and `git_diff` tools return the text of [`bd_git::report`](../../bd-git/src/report.rs), which owns the process, its limits and its cancellation. This crate never runs Git itself.
+
 ## Change one behavior
 
 Start with [src/host.rs](../src/host.rs). Reproduce it in [src/tools.rs](../src/tools.rs) before changing the implementation. Run `cargo run --locked --example basic` for a small working example.
 
-Direct sibling dependencies in the manifest — `bd-context`, `bd-provider`. Other packages resolve through Cargo.lock.
+Direct sibling dependencies in the manifest — `bd-context`, `bd-git`, `bd-praxis`, `bd-provider`. Other packages resolve through Cargo.lock.
 
 ## Known failures
 

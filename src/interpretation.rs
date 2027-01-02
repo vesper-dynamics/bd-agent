@@ -1,13 +1,12 @@
 //! Interpret one bounded measurement. The model can select a statement
 //! supported by this sample. It cannot insert claims or trigger another read.
-use crate::{Assistant, ChatOptions, Host, Reply};
-use anyhow::Result;
+use crate::{Assistant, ChatOptions, Host, Reply, Result};
 use bd_context::{
-    context::ChatRequest,
+    request::ChatRequest,
     selection::payload,
     skills::{Diagnostic, Ranking},
 };
-use bd_provider::{OutputLimit, settings::Operation, trace::Role};
+use bd_provider::{settings::Operation, trace::Role};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -148,10 +147,10 @@ impl Assistant {
             return Ok(Reply::Answer);
         };
         let choices = notes(query, data);
-        let worker = self.profile.worker.as_ref().filter(|w| w.diagnostics);
+        let worker = self.profile.worker().filter(|w| w.diagnostics);
         let mut endpoint = worker
             .cloned()
-            .unwrap_or_else(|| self.profile.primary.for_operation(Operation::Diagnostic));
+            .unwrap_or_else(|| self.profile.primary().for_operation(Operation::Diagnostic));
         let use_worker = worker.is_some();
         // An optional note must not hold the prompt for a full planning deadline.
         endpoint.deadline = endpoint.deadline.min(Duration::from_secs(10));
@@ -179,6 +178,7 @@ impl Assistant {
             history: &[],
             tools: None,
             tool_messages: &[],
+            task: None,
         };
         let packet = match endpoint.budget.build_chat(&request) {
             Ok(packet) if !packet.observations_clipped => packet,
@@ -232,7 +232,7 @@ impl Assistant {
         let raw = match result {
             Ok(text) => text,
             Err(error) => {
-                let limit = error.is::<OutputLimit>();
+                let limit = error.output_limit().is_some();
                 self.metrics.output_limit = !use_worker && limit;
                 return self.local_note(
                     host,

@@ -1,11 +1,8 @@
 //! Small, review-only procedures. Match the whole user request before
 //! delegating a single text choice. Names and shell structure stay local.
-use crate::{Reply, reply};
-use anyhow::{Result, ensure};
-use bd_context::{
-    praxis::{Check, Step},
-    selection::payload,
-};
+use crate::{Error, Reply, Result, error::require, reply};
+use bd_context::selection::payload;
+use bd_praxis::{Check, Step};
 use serde::Deserialize;
 
 pub(super) struct Recipe<'a> {
@@ -71,7 +68,8 @@ impl<'a> Recipe<'a> {
             greeting: String,
         }
         let Choice { greeting } = serde_json::from_str(payload(answer))?;
-        ensure!(
+        require!(
+            Answer,
             !greeting.trim().is_empty()
                 && greeting.len() <= 96
                 && !greeting.chars().any(char::is_control),
@@ -95,11 +93,13 @@ fn quote(value: &str) -> String {
 pub(super) fn new_file(name: &str, lines: &[&str], executable: bool) -> Result<Step> {
     // Both procedure types enter here. The generated command interpolates
     // only validated names. Model-supplied content is always literal data.
-    ensure!(
+    require!(
+        Answer,
         name.split('/').all(|part| filename(part, "")),
         "invalid project path"
     );
-    ensure!(
+    require!(
+        Answer,
         (1..=32).contains(&lines.len()) && lines.iter().all(|s| !s.contains(['\r', '\n'])),
         "expected one to thirty-two literal lines"
     );
@@ -129,7 +129,8 @@ pub(super) fn new_file(name: &str, lines: &[&str], executable: bool) -> Result<S
         },
     };
     reply::describe_check(&mut step)?;
-    step.normalize().map_err(anyhow::Error::msg)?;
+    step.normalize()
+        .map_err(|error| Error::Answer(error.to_string()))?;
     Ok(step)
 }
 

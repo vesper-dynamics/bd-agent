@@ -3,10 +3,10 @@
 //! The host owns Brush execution, raw terminal state, progress spinners,
 //! Markdown rendering and read-only host observers. `bd-agent` calls only
 //! the narrow methods on [`Host`] and returns typed reviewable proposals.
-use anyhow::Result;
+use crate::Result;
 use bd_context::{
-    context::{ExternalPacket, Packet},
     evidence::Page,
+    request::{ExternalPacket, Packet},
 };
 use bd_provider::{
     TurnOutput,
@@ -110,6 +110,11 @@ pub struct ChatOptions<'a> {
 }
 
 /// Narrow capability surface supplied by `weft-shell` (or a test double).
+///
+/// Return transport failures as [`Error::Provider`](crate::Error::Provider), so
+/// the agent can recognize an output limit or a server without tools. Report the
+/// host's own failures with [`Error::host`](crate::Error::host). Dropping a
+/// returned future must stop its work.
 pub trait Host: Sync {
     /// Current working directory of the shell.
     fn working_dir(&self) -> BoxFuture<'_, PathBuf>;

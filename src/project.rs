@@ -1,11 +1,8 @@
 //! A directory and its text files can be expressed as data. Build each
 //! operation locally, validating the entire description before returning it.
-use crate::{Reply, recipe, reply};
-use anyhow::{Result, ensure};
-use bd_context::{
-    praxis::{Check, Step},
-    selection::payload,
-};
+use crate::{Error, Purpose, Reply, Result, error::require, recipe, reply};
+use bd_context::selection::payload;
+use bd_praxis::{Check, Step};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -38,13 +35,18 @@ pub(super) fn parse(answer: &str) -> Result<Reply> {
     // Both top-level forms reject unknown fields, including a mixture of
     // steps and files. Never round-trip through a map that loses duplicates.
     let Ok(project) = serde_json::from_str::<Project>(payload(answer)) else {
-        return reply::parse("/plan", answer);
+        return reply::parse(Purpose::Plan, answer);
     };
-    ensure!(
+    require!(
+        Answer,
         recipe::filename(&project.folder, ""),
         "invalid project directory name"
     );
-    ensure!(project.files.len() <= 11, "project exceeds twelve steps");
+    require!(
+        Answer,
+        project.files.len() <= 11,
+        "project exceeds twelve steps"
+    );
     let folder = project.folder;
     let mut directory = Step {
         title: format!("Create {folder}"),
@@ -55,11 +57,14 @@ pub(super) fn parse(answer: &str) -> Result<Reply> {
         },
     };
     reply::describe_check(&mut directory)?;
-    directory.normalize().map_err(anyhow::Error::msg)?;
+    directory
+        .normalize()
+        .map_err(|error| Error::Answer(error.to_string()))?;
     let mut steps = vec![directory];
     let mut names = BTreeSet::new();
     for file in project.files {
-        ensure!(
+        require!(
+            Answer,
             recipe::filename(&file.name, "") && names.insert(file.name.clone()),
             "invalid or repeated project filename"
         );

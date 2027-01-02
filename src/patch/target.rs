@@ -1,6 +1,6 @@
 //! Bind sensitive patch paths to the reviewed directory and regular file identities.
 use super::MAX_PATCH_FILE;
-use anyhow::{Context, Result, bail, ensure};
+use crate::{Error, Result, error::require};
 use rustix::fs::{Mode, OFlags, openat};
 use std::{
     ffi::OsString,
@@ -39,7 +39,8 @@ impl FileIdentity {
         }
     }
     fn can_replace(&self) -> Result<()> {
-        ensure!(
+        require!(
+            Patch,
             self.links == 1
                 && self.mode & 0o7000 == 0
                 && self.uid == rustix::process::geteuid().as_raw()
@@ -54,7 +55,8 @@ impl Target {
         self.parent.join(&self.name)
     }
     pub(super) fn open_parent(&self) -> Result<File> {
-        ensure!(
+        require!(
+            Patch,
             self.root.canonicalize()? == self.root
                 && self.parent.canonicalize()? == self.parent
                 && self.parent.starts_with(&self.root),
@@ -62,7 +64,8 @@ impl Target {
         );
         let dir = open_parent(&self.parent)?;
         let m = dir.metadata()?;
-        ensure!(
+        require!(
+            Patch,
             (m.dev(), m.ino()) == self.parent_identity,
             "patch directory changed since review"
         );
@@ -86,15 +89,17 @@ fn open_parent(parent: &Path) -> Result<File> {
 
 pub(super) fn validate_target(cwd: &Path, raw: &str) -> Result<(Target, String)> {
     let trimmed = raw.trim();
-    ensure!(!trimmed.is_empty(), "path is required");
-    ensure!(
+    require!(Patch, !trimmed.is_empty(), "path is required");
+    require!(
+        Patch,
         !trimmed.chars().any(char::is_control),
         "invalid characters in path"
     );
     let rel = Path::new(trimmed);
-    ensure!(!rel.is_absolute(), "path must be relative to cwd");
+    require!(Patch, !rel.is_absolute(), "path must be relative to cwd");
     for comp in rel.components() {
-        ensure!(
+        require!(
+            Patch,
             !matches!(
                 comp,
                 Component::ParentDir | Component::RootDir | Component::Prefix(_)
@@ -104,17 +109,21 @@ pub(super) fn validate_target(cwd: &Path, raw: &str) -> Result<(Target, String)>
     }
     let root = cwd
         .canonicalize()
-        .context("working directory unavailable")?;
+        .map_err(|e| Error::from(e).during("working directory unavailable"))?;
     let candidate = root.join(rel);
     let parent = candidate
         .parent()
-        .context("missing parent directory")?
+        .ok_or_else(|| Error::Patch("missing parent directory".into()))?
         .canonicalize()
-        .context("parent directory does not exist")?;
-    ensure!(parent.starts_with(&root), "path escapes working directory");
+        .map_err(|e| Error::from(e).during("parent directory does not exist"))?;
+    require!(
+        Patch,
+        parent.starts_with(&root),
+        "path escapes working directory"
+    );
     let name = candidate
         .file_name()
-        .context("missing file name")?
+        .ok_or_else(|| Error::Patch("missing file name".into()))?
         .to_owned();
     let target_path = parent.join(&name);
     let display = target_path
@@ -135,7 +144,9 @@ pub(super) fn validate_target(cwd: &Path, raw: &str) -> Result<(Target, String)>
 pub(super) fn no_extended_attributes(result: rustix::io::Result<usize>) -> Result<()> {
     match result {
         Ok(0) | Err(rustix::io::Errno::OPNOTSUPP) => Ok(()),
-        Ok(_) => bail!("extended attributes or ACLs require manual editing"),
+        Ok(_) => Err(Error::Patch(
+            "extended attributes or ACLs require manual editing".into(),
+        )),
         Err(e) => Err(e.into()),
     }
 }
@@ -152,13 +163,13 @@ pub(super) fn read_snapshot(
     ) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(_) => bail!("cannot open regular target file"),
+        Err(_) => return Err(Error::Patch("cannot open regular target file".into())),
     };
     // Opening an O_PATH descriptor cannot trigger reads of a special device.
     // Reopen only a verified regular file through its held descriptor.
     let object = File::from(fd);
     let observed = object.metadata()?;
-    ensure!(observed.is_file(), "target is not a regular file");
+    require!(Patch, observed.is_file(), "target is not a regular file");
     let identity = FileIdentity::of(&observed);
     identity.can_replace()?;
     let file = File::from(openat(
@@ -168,7 +179,8 @@ pub(super) fn read_snapshot(
         Mode::empty(),
     )?);
     let before = file.metadata()?;
-    ensure!(
+    require!(
+        Patch,
         FileIdentity::of(&before) == identity,
         "target changed while opening"
     );
@@ -177,12 +189,14 @@ pub(super) fn read_snapshot(
     (&file)
         .take(MAX_PATCH_FILE as u64 + 1)
         .read_to_end(&mut buf)?;
-    ensure!(
+    require!(
+        Patch,
         buf.len() <= MAX_PATCH_FILE,
         "file exceeds 128 KiB patch cap"
     );
     let after = file.metadata()?;
-    ensure!(
+    require!(
+        Patch,
         FileIdentity::of(&after) == identity
             && before.len() == after.len()
             && before.mtime() == after.mtime()
@@ -191,6 +205,6 @@ pub(super) fn read_snapshot(
             && before.ctime_nsec() == after.ctime_nsec(),
         "file changed while reading snapshot"
     );
-    ensure!(!buf.contains(&0), "binary file cannot be patched");
+    require!(Patch, !buf.contains(&0), "binary file cannot be patched");
     Ok(Some((buf, identity)))
 }

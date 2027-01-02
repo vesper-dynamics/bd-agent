@@ -7,6 +7,8 @@ Updated 2027-01-02.
 - Runs bounded tool rounds, picks workers and prepares reviewed patches.
 - Patches bind the parent directory and file identity, and are rechecked before
   an atomic replacement. Hard links and special files are refused.
+- Git text for the model comes from `bd_git::report`. Cancelling a request stops
+  the Git process.
 - Direct measurements and numbered notes keep host facts independent of the model.
 
 ## Broken or untested

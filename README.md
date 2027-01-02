@@ -8,11 +8,15 @@ Part of the [Baby Dragon](https://github.com/vesper-dynamics/baby-dragon) Rust p
 
 Implement Host to supply authorized observations, progress and transport. Assistant holds up to eight turns. Local tools run for at most three rounds and twelve calls. Schemas omit unavailable inspectors. Worker selections refer back to original rows. The current prompt and review vocabulary is shell-oriented.
 
+`Assistant::ask` takes a `Purpose`, which selects the instructions and the accepted reply form. Session state changes only through methods: `set_profile`, `select_model`, `reset`, `forget` and `set_allows_journal`. Dropping an operation's future cancels it, including a Git process started by a tool.
+
+Failures are typed. Report the host's own with `Error::host` and transport failures as `Error::Provider`, so the agent recognizes an output limit or a server without tools. `Error::Provider` has room for the host's wording.
+
 For single-source questions, implement `Host::diagnostic` and register each authorized inspector. Direct measurements use at most one local request and stay out of dialogue. For known absent inputs, `Assistant::diagnose_missing` accepts a failed read and requests an explanation without review tools.
 
 ## Try it
 
-Use Rust 1.100.1 on Linux. Keep local dependencies in sibling directories. Direct siblings — `bd-context`, `bd-provider`. Each sibling has its own lockfile and lists its dependencies in turn. The [project guide](https://github.com/vesper-dynamics/baby-dragon/blob/main/README.md) can print the complete checkout set.
+Use Rust 1.100.1 on Linux. Keep local dependencies in sibling directories. Direct siblings — `bd-context`, `bd-git`, `bd-praxis`, `bd-provider`. Each sibling has its own lockfile and lists its dependencies in turn. The [project guide](https://github.com/vesper-dynamics/baby-dragon/blob/main/README.md) can print the complete checkout set.
 
 ```sh
 cargo run --locked --example basic

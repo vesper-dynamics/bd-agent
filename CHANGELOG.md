@@ -1,5 +1,29 @@
 # Change history
 
+## 0.7.0 · Unreleased
+
+Typed requests and failures, and session state that changes only through methods. Prompts, packet bytes, tool rounds and reply checks are unchanged. There are no compatibility aliases.
+
+| 0.6 | 0.7 |
+| --- | --- |
+| `anyhow::Result`, also in `Host` | `Result<T, Error>` |
+| `ask(host, "/plan", …)`, `external(host, "/ask", …)` | `ask(host, Purpose::Plan, …)`, `external(host, Purpose::Ask, …)` |
+| `Assistant::profile` field | `profile()`, `set_profile`, `select_model` |
+| `Assistant::{stats, last_packet}` fields | `status()`, `set_summary`, `reset` |
+| `Assistant::metrics` field | `metrics()`, `metrics_mut()`, `take_metrics()` |
+| `Worker`, `Worker::command("test")` | `Assistant::{test_worker, worker_status}` |
+| `worker.journal_enabled`, `Worker::command("journal on")` | `allows_journal`, `set_allows_journal` |
+| `PendingPatch::{path, display, summary}` fields | `path()`, `label()`, `summary()` |
+| `prompt`, `host`, `patch`, `worker` modules | the crate root |
+| `preview` | print the result of `preview_data` |
+| `explicit_guide` | private |
+
+Corrections:
+
+- `git_status` and `git_diff` use `bd_git::report`. Git stops when its tool times out or is cancelled. It previously kept running. The model sees the same text.
+- Only a request that exceeds its budget is retried with fewer tools. Any other packet failure is reported.
+- A server without tool support is recognized by its HTTP status, not by searching the message.
+
 ## 0.6.0 · Unreleased
 
 The public API uses types from bd-context 0.6 and bd-provider 0.6. No name in this package changed, and neither did behavior.

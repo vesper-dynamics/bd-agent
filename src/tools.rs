@@ -2,7 +2,7 @@
 //! with fixed arguments and sanitized output; command and patch proposals stay
 //! strictly queued for explicit human review.
 mod schema;
-use crate::{Host, Metrics, PendingPatch, Worker, patch, workspace};
+use crate::{Host, Metrics, PendingPatch, patch, worker::Worker, workspace};
 use bd_context::skills;
 use bd_provider::{ToolCall, settings::Endpoint};
 pub(crate) use schema::definitions;

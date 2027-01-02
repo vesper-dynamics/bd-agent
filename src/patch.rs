@@ -1,7 +1,7 @@
 //! Reviewed file patch proposals scoped strictly inside the current working
 //! directory. Proposing never mutates disk; `/apply` verifies byte-for-byte
 //! freshness against the snapshot before writing.
-use anyhow::{Context, Result, bail, ensure};
+use crate::{Error, Result, error::require};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -19,12 +19,9 @@ const MAX_PATCH_FILE: usize = 128 * 1024;
 /// One validated, unapplied file edit awaiting explicit human `/apply`.
 #[derive(Clone, Debug)]
 pub struct PendingPatch {
-    /// Canonicalized target path inside the working directory.
-    pub path: PathBuf,
-    /// Relative path label for display.
-    pub display: String,
-    /// Short human-readable summary of the proposed change.
-    pub summary: String,
+    /// Relative path for display.
+    label: String,
+    summary: String,
     /// `None` means creating a brand-new file (must still not exist on `/apply`).
     expected: Option<Vec<u8>>,
     updated: Vec<u8>,
@@ -60,7 +57,7 @@ pub(super) fn prepare(cwd: &Path, raw_args: &str) -> (Value, Option<PendingPatch
         Ok(patch) => {
             let payload = json!({
                 "status": "queued_for_review",
-                "path": patch.display,
+                "path": patch.label,
                 "summary": patch.summary,
                 "added_lines": patch.added_lines.len(),
                 "removed_lines": patch.removed_lines.len(),
@@ -79,36 +76,50 @@ fn build(
     new_text: &str,
     summary: &str,
 ) -> Result<PendingPatch> {
-    ensure!(
+    require!(
+        Patch,
         new_text.len() <= MAX_PATCH_FILE,
         "new_text exceeds 128 KiB patch cap"
     );
-    ensure!(
+    require!(
+        Patch,
         !summary.trim().is_empty() && summary.len() <= 200,
         "summary must be 1..200 non-empty bytes"
     );
-    ensure!(!new_text.contains('\0'), "binary file cannot be patched");
-    let (target, display) = validate_target(cwd, path)?;
+    require!(
+        Patch,
+        !new_text.contains('\0'),
+        "binary file cannot be patched"
+    );
+    let (target, label) = validate_target(cwd, path)?;
     let dir = target.open_parent()?;
     let snapshot = read_snapshot(&dir, &target.name)?;
     let (expected, updated, identity) = if let Some((bytes, identity)) = snapshot {
-        let current = String::from_utf8(bytes.clone()).context("target is not valid UTF-8")?;
-        ensure!(
+        let current = String::from_utf8(bytes.clone())
+            .map_err(|_| Error::Patch("target is not valid UTF-8".into()))?;
+        require!(
+            Patch,
             !old_text.is_empty(),
             "file already exists; provide unique old_text to replace"
         );
         let matches = current.matches(old_text).count();
-        ensure!(matches != 0, "old_text not found in file");
-        ensure!(
+        require!(Patch, matches != 0, "old_text not found in file");
+        require!(
+            Patch,
             matches == 1,
             "old_text matched {matches} times; include more surrounding lines"
         );
         let next = current.replacen(old_text, new_text, 1);
-        ensure!(next.len() <= MAX_PATCH_FILE, "patched file exceeds 128 KiB");
-        ensure!(next != current, "patch produces no change");
+        require!(
+            Patch,
+            next.len() <= MAX_PATCH_FILE,
+            "patched file exceeds 128 KiB"
+        );
+        require!(Patch, next != current, "patch produces no change");
         (Some(bytes), next.into_bytes(), Some(identity))
     } else {
-        ensure!(
+        require!(
+            Patch,
             old_text.is_empty(),
             "file does not exist; use empty old_text to create a new file"
         );
@@ -117,8 +128,7 @@ fn build(
     let removed_lines: Vec<String> = old_text.lines().map(ToOwned::to_owned).collect();
     let added_lines: Vec<String> = new_text.lines().map(ToOwned::to_owned).collect();
     Ok(PendingPatch {
-        path: target.path(),
-        display,
+        label,
         summary: summary.trim().to_owned(),
         expected,
         updated,
@@ -130,6 +140,21 @@ fn build(
 }
 
 impl PendingPatch {
+    /// Canonical target path inside the reviewed working directory.
+    pub fn path(&self) -> PathBuf {
+        self.target.path()
+    }
+
+    /// Target path relative to the working directory, for display.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The model's short description of the change.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
     /// True when this patch creates a brand-new file rather than editing an existing one.
     pub fn is_new_file(&self) -> bool {
         self.expected.is_none()
@@ -155,11 +180,12 @@ impl PendingPatch {
         before: Option<&str>,
         after: &str,
     ) -> Result<String> {
-        ensure!(
+        require!(
+            Patch,
             !name.is_empty()
                 && !name.contains('/')
-                && self.display == name
-                && self.path == cwd.canonicalize()?.join(name)
+                && self.label == name
+                && self.path() == cwd.canonicalize()?.join(name)
                 && self.expected.as_deref() == before.map(str::as_bytes)
                 && self.updated == after.as_bytes(),
             "pending patch differs from the approved path or bytes"
@@ -169,10 +195,6 @@ impl PendingPatch {
 
     /// Re-verify freshness and symlink safety, then write the file atomically.
     pub fn apply(self) -> Result<String> {
-        ensure!(
-            self.path == self.target.path(),
-            "reviewed target path changed"
-        );
         let dir = self.target.open_parent()?;
         self.verify(&dir)?;
         let anchored_parent = Target::anchored_parent(&dir);
@@ -185,7 +207,8 @@ impl PendingPatch {
             tmp.as_file()
                 .set_permissions(fs::Permissions::from_mode(identity.mode & 0o777))?;
             let m = tmp.as_file().metadata()?;
-            ensure!(
+            require!(
+                Patch,
                 m.uid() == identity.uid && m.gid() == identity.gid,
                 "replacement would change file ownership"
             );
@@ -200,25 +223,25 @@ impl PendingPatch {
         let anchored_path = anchored_parent.join(&self.target.name);
         if self.expected.is_none() {
             tmp.persist_noclobber(anchored_path).map_err(|e| {
-                anyhow::anyhow!(
+                Error::Patch(format!(
                     "file already exists or cannot be created safely: {}",
                     e.error
-                )
+                ))
             })?;
         } else {
             tmp.persist(anchored_path)
-                .map_err(|e| anyhow::anyhow!("atomic replace failed: {}", e.error))?;
+                .map_err(|e| Error::Patch(format!("atomic replace failed: {}", e.error)))?;
         }
         Ok(format!(
             "Applied patch to {} (+{} / -{} lines)",
-            self.display,
+            self.label,
             self.added_lines.len(),
             self.removed_lines.len()
         ))
     }
     fn verify(&self, dir: &File) -> Result<()> {
         let current = read_snapshot(dir, &self.target.name)
-            .context("target file changed or disappeared before /apply")?;
+            .map_err(|e| e.during("target file changed or disappeared before /apply"))?;
         match (&self.expected, &self.identity, current) {
             (None, None, None) => Ok(()),
             (Some(expected), Some(identity), Some((bytes, actual)))
@@ -226,7 +249,9 @@ impl PendingPatch {
             {
                 Ok(())
             }
-            _ => bail!("file changed on disk since patch was proposed · regenerate patch"),
+            _ => Err(Error::Patch(
+                "file changed on disk since patch was proposed · regenerate patch".into(),
+            )),
         }
     }
 }

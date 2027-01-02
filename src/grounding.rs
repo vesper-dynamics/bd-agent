@@ -1,7 +1,6 @@
 //! Prepare observations authorized by the current human question. Keep
 //! previous data, model prose and automatic tool choices out of this phase.
-use crate::{Assistant, Host, prompt, routing};
-use anyhow::{Result, ensure};
+use crate::{Assistant, Host, Result, error::require, prompt, routing};
 use bd_context::skills::{self, Skill};
 use serde_json::{Value, json};
 
@@ -70,7 +69,8 @@ impl Assistant {
             } else {
                 host.inventory_sources(question)
             };
-            ensure!(
+            require!(
+                Request,
                 inventory.len() <= 3
                     && inventory
                         .iter()
@@ -132,7 +132,7 @@ impl Assistant {
                     self.worker
                         .journal(
                             host,
-                            self.profile.worker.as_ref(),
+                            self.profile.worker(),
                             report,
                             question,
                             &mut self.metrics,

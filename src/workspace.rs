@@ -1,7 +1,7 @@
 //! Read-only workspace tools scoped to the current working directory.
 //! Every path is canonicalized inside `cwd`, refuses symlinks and binary files,
 //! and enforces strict byte, line and timeout limits.
-use anyhow::{Context, Result, bail, ensure};
+use crate::{Error, Result, error::require};
 use rustix::fs::{Mode, OFlags, openat};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,10 +9,10 @@ use std::{
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
-    process::Stdio,
-    time::Duration,
 };
-use tokio::{process::Command, time::timeout};
+
+mod git;
+pub(super) use git::{run_git_diff, run_git_status};
 
 const MAX_READ_BYTES: usize = 65536;
 const MAX_RETURN_BYTES: usize = 12288;
@@ -21,20 +21,21 @@ const MAX_WALK_FILES: usize = 300;
 const MAX_WALK_BYTES: usize = 4 << 20;
 const MAX_FILE_SEARCH: u64 = 512 * 1024;
 const MAX_MATCHES: usize = 25;
-const MAX_GIT_BYTES: usize = 12288;
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
 
 fn resolve_inside(cwd: &Path, raw: &str) -> Result<(PathBuf, String)> {
     let trimmed = raw.trim();
-    ensure!(!trimmed.is_empty(), "path is required");
-    ensure!(
+    require!(Request, !trimmed.is_empty(), "path is required");
+    require!(
+        Request,
         !trimmed.chars().any(char::is_control),
         "invalid characters in path"
     );
     let rel = Path::new(trimmed);
-    ensure!(!rel.is_absolute(), "path must be relative to cwd");
+    require!(Request, !rel.is_absolute(), "path must be relative to cwd");
     for comp in rel.components() {
-        ensure!(
+        require!(
+            Request,
             !matches!(
                 comp,
                 Component::ParentDir | Component::RootDir | Component::Prefix(_)
@@ -44,14 +45,20 @@ fn resolve_inside(cwd: &Path, raw: &str) -> Result<(PathBuf, String)> {
     }
     let root = cwd
         .canonicalize()
-        .context("working directory unavailable")?;
+        .map_err(|_| Error::Request("working directory unavailable".into()))?;
     let candidate = root.join(rel);
-    let meta = std::fs::symlink_metadata(&candidate).context("path not found")?;
-    ensure!(!meta.file_type().is_symlink(), "symlinks are not allowed");
+    let meta = std::fs::symlink_metadata(&candidate)
+        .map_err(|_| Error::Request("path not found".into()))?;
+    require!(
+        Request,
+        !meta.file_type().is_symlink(),
+        "symlinks are not allowed"
+    );
     let canonical = candidate
         .canonicalize()
-        .context("path cannot be resolved")?;
-    ensure!(
+        .map_err(|_| Error::Request("path cannot be resolved".into()))?;
+    require!(
+        Request,
         canonical.starts_with(&root),
         "path escapes working directory"
     );
@@ -70,18 +77,19 @@ fn read_regular_utf8(path: &Path) -> Result<(String, bool)> {
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|_| anyhow::anyhow!("cannot open file"))?;
+    .map_err(|_| Error::Request("cannot open file".into()))?;
     let file = File::from(fd);
     let meta = file.metadata()?;
-    ensure!(meta.is_file(), "not a regular file");
+    require!(Request, meta.is_file(), "not a regular file");
     let mut buf = Vec::new();
     file.take(MAX_READ_BYTES as u64 + 1).read_to_end(&mut buf)?;
     let truncated = buf.len() > MAX_READ_BYTES;
     if truncated {
         buf.truncate(MAX_READ_BYTES);
     }
-    ensure!(!buf.contains(&0), "binary file is not supported");
-    let text = String::from_utf8(buf).context("file is not valid UTF-8")?;
+    require!(Request, !buf.contains(&0), "binary file is not supported");
+    let text =
+        String::from_utf8(buf).map_err(|_| Error::Request("file is not valid UTF-8".into()))?;
     Ok((text, truncated))
 }
 
@@ -261,88 +269,6 @@ fn search_one(
                 return;
             }
         }
-    }
-}
-
-async fn run_git(cwd: &Path, args: &[&str]) -> Result<(String, bool)> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = timeout(Duration::from_secs(3), cmd.output())
-        .await
-        .context("git command timed out")?
-        .context("git unavailable")?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let first = err.lines().next().unwrap_or("git command failed").trim();
-        bail!("{first}");
-    }
-    let truncated = output.stdout.len() > MAX_GIT_BYTES;
-    let slice = &output.stdout[..output.stdout.len().min(MAX_GIT_BYTES)];
-    let text = String::from_utf8_lossy(slice).into_owned();
-    Ok((text, truncated))
-}
-
-pub(super) async fn run_git_status(cwd: &Path, notify: impl FnOnce(&str)) -> Value {
-    notify("Checking git status");
-    match run_git(cwd, &["status", "--short", "--branch"]).await {
-        Ok((output, truncated)) => json!({"output": output, "truncated": truncated}),
-        Err(err) => json!({"error": err.to_string()}),
-    }
-}
-
-pub(super) async fn run_git_diff(cwd: &Path, raw_args: &str, notify: impl FnOnce(&str)) -> Value {
-    #[derive(Deserialize, Default)]
-    #[serde(deny_unknown_fields)]
-    struct Args {
-        #[serde(default)]
-        staged: bool,
-        #[serde(default)]
-        path: Option<String>,
-    }
-    let args = if raw_args.trim().is_empty() || raw_args.trim() == "{}" {
-        Args::default()
-    } else {
-        match serde_json::from_str::<Args>(raw_args) {
-            Ok(a) => a,
-            Err(_) => {
-                return json!({"error": "expected {\"staged\"?: bool, \"path\"?: \"relative/file\"}"});
-            }
-        }
-    };
-    let target = if let Some(raw) = args.path.as_deref().filter(|s| !s.trim().is_empty()) {
-        match resolve_inside(cwd, raw) {
-            Ok((_, display)) => Some(display),
-            Err(err) => return json!({"error": err.to_string()}),
-        }
-    } else {
-        None
-    };
-    notify(if args.staged {
-        "Checking git diff (staged)"
-    } else {
-        "Checking git diff"
-    });
-    let mut git_args = vec!["diff", "--no-ext-diff", "--no-textconv"];
-    if args.staged {
-        git_args.push("--staged");
-    }
-    if let Some(ref rel) = target {
-        git_args.push("--");
-        git_args.push(rel.as_str());
-    }
-    match run_git(cwd, &git_args).await {
-        Ok((output, truncated)) => json!({
-            "staged": args.staged,
-            "path": target,
-            "output": output,
-            "truncated": truncated
-        }),
-        Err(err) => json!({"error": err.to_string()}),
     }
 }
 
