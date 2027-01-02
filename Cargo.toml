@@ -3,14 +3,14 @@ members = []
 resolver = "3"
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [workspace.dependencies]
 bd-context = { version = "^0.7.0", path = "../bd-context" }
-bd-git = { version = "^0.6.1", path = "../bd-git", default-features = false }
+bd-git = { version = "^0.7.0", path = "../bd-git", default-features = false }
 bd-praxis = { version = "^0.6.0", path = "../bd-praxis" }
 bd-provider = { version = "^0.7.0", path = "../bd-provider" }
 rustix = { version = "1", features = ["termios", "event", "fs", "process"] }

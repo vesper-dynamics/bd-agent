@@ -1,5 +1,9 @@
 # Change history
 
+## 0.7.1 · Unreleased
+
+Requires bd-git 0.7. Nothing else changes.
+
 ## 0.7.0 · Unreleased
 
 Typed requests and failures, and session state that changes only through methods. Prompts, packet bytes, tool rounds and reply checks are unchanged. There are no compatibility aliases.
