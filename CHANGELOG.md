@@ -1,6 +1,6 @@
 # Change history
 
-## 0.5.0-dev · 2026-12-17 · unreleased
+## 0.5.0 · 2026-12-17 · unreleased
 
 Select from numbered, evidence-supported diagnostic notes. Keep stable semantic event names and a labeled local fallback.
 
